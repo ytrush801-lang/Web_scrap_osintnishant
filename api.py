@@ -1,80 +1,59 @@
-# api.py
-#
-# Safe wrapper around web_fucker.py for authorized/owned websites.
-# Install:
-#   pip install fastapi uvicorn
-#
-# Run:
-#   python api.py
-#
-# API:
-#   GET  /health
-#   POST /extract
-#
-# Example:
-#   curl -X POST http://127.0.0.1:8000/extract \
-#        -H "Content-Type: application/json" \
-#        -d '{"url":"https://example.com"}'
-
 import os
 import re
+import ssl
 import json
 import time
+import shutil
 import hashlib
-import ssl
-import threading
-import urllib.request
-import urllib.parse
+import uuid
 import html.parser
 
-from datetime import datetime
 from pathlib import Path
+from datetime import datetime
 from urllib.parse import urljoin, urlparse, urldefrag
+import urllib.request
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, HttpUrl
 
 
-# ============================================================
-# CONFIG
-# ============================================================
-
 APP_NAME = "Website Extractor API"
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 
 BASE_OUTPUT = Path("api_output")
-BASE_OUTPUT.mkdir(exist_ok=True)
+BASE_OUTPUT.mkdir(parents=True, exist_ok=True)
 
-MAX_DEPTH = 2
 MAX_FILES = 100
-REQUEST_TIMEOUT = 10
+REQUEST_TIMEOUT = 15
 
+PUBLIC_BASE_URL = os.environ.get(
+    "PUBLIC_BASE_URL",
+    "https://web-scrap-osintnishant.onrender.com"
+)
 
-# ============================================================
-# API
-# ============================================================
+DOWNLOADS = {}
+
 
 app = FastAPI(
     title=APP_NAME,
-    version=VERSION,
-    description="Website resource extractor for authorized targets."
+    version=VERSION
 )
 
 
 class ExtractRequest(BaseModel):
     url: HttpUrl
-    max_depth: int = Field(default=2, ge=0, le=3)
+    max_depth: int = Field(
+        default=2,
+        ge=0,
+        le=3
+    )
 
-
-# ============================================================
-# HTML PARSER
-# ============================================================
 
 class SimpleHTMLParser(html.parser.HTMLParser):
 
     def __init__(self):
         super().__init__()
-
         self.links = []
         self.scripts = []
         self.styles = []
@@ -104,16 +83,13 @@ class SimpleHTMLParser(html.parser.HTMLParser):
             self.links.append(attrs["src"])
 
 
-# ============================================================
-# EXTRACTOR
-# ============================================================
-
 class WebsiteExtractor:
 
     FILE_EXTENSIONS = {
 
         "html": [
-            ".html", ".htm"
+            ".html",
+            ".htm"
         ],
 
         "css": [
@@ -121,13 +97,19 @@ class WebsiteExtractor:
         ],
 
         "js": [
-            ".js", ".mjs"
+            ".js",
+            ".mjs"
         ],
 
         "images": [
-            ".jpg", ".jpeg", ".png",
-            ".gif", ".svg", ".webp",
-            ".bmp", ".ico"
+            ".jpg",
+            ".jpeg",
+            ".png",
+            ".gif",
+            ".svg",
+            ".webp",
+            ".bmp",
+            ".ico"
         ],
 
         "pdf": [
@@ -135,21 +117,28 @@ class WebsiteExtractor:
         ],
 
         "documents": [
-            ".doc", ".docx",
-            ".xls", ".xlsx",
-            ".ppt", ".pptx",
+            ".doc",
+            ".docx",
+            ".xls",
+            ".xlsx",
+            ".ppt",
+            ".pptx",
             ".txt"
         ],
 
         "media": [
-            ".mp3", ".mp4",
-            ".webm", ".wav",
+            ".mp3",
+            ".mp4",
+            ".webm",
+            ".wav",
             ".ogg"
         ],
 
         "fonts": [
-            ".ttf", ".otf",
-            ".woff", ".woff2"
+            ".ttf",
+            ".otf",
+            ".woff",
+            ".woff2"
         ],
 
         "json": [
@@ -157,16 +146,21 @@ class WebsiteExtractor:
         ],
 
         "xml": [
-            ".xml", ".rss", ".atom"
+            ".xml",
+            ".rss",
+            ".atom"
         ]
     }
 
     def __init__(self, target_url, max_depth=2):
 
         self.target_url = str(target_url)
-        self.parsed = urlparse(self.target_url)
 
-        self.domain = self.parsed.netloc.lower()
+        parsed = urlparse(self.target_url)
+
+        self.domain = (
+            parsed.hostname or ""
+        ).lower()
 
         self.max_depth = max_depth
 
@@ -192,7 +186,6 @@ class WebsiteExtractor:
 
         self.visited = set()
         self.downloaded_hashes = set()
-
         self.files = []
 
         self.stats = {
@@ -202,30 +195,34 @@ class WebsiteExtractor:
             "bytes": 0
         }
 
-    # --------------------------------------------------------
-
     def same_domain(self, url):
 
         try:
+
             parsed = urlparse(url)
 
+            hostname = (
+                parsed.hostname or ""
+            ).lower()
+
             return (
-                parsed.scheme in ("http", "https")
-                and parsed.netloc.lower() == self.domain
+                parsed.scheme in (
+                    "http",
+                    "https"
+                )
+                and hostname == self.domain
             )
 
         except Exception:
 
             return False
 
-    # --------------------------------------------------------
-
     def fetch(self, url):
 
         headers = {
             "User-Agent":
                 "Mozilla/5.0 "
-                "(compatible; AuthorizedWebsiteExtractor/1.0)",
+                "(compatible; AuthorizedWebsiteExtractor/2.0)",
             "Accept": "*/*"
         }
 
@@ -248,7 +245,10 @@ class WebsiteExtractor:
 
                 content_type = (
                     response.headers
-                    .get("Content-Type", "")
+                    .get(
+                        "Content-Type",
+                        ""
+                    )
                     .lower()
                 )
 
@@ -258,13 +258,19 @@ class WebsiteExtractor:
 
             return None, ""
 
-    # --------------------------------------------------------
+    def get_file_type(
+        self,
+        url,
+        content_type=""
+    ):
 
-    def file_type(self, url, content_type=""):
+        path = urlparse(
+            url
+        ).path.lower()
 
-        path = urlparse(url).path.lower()
-
-        for category, extensions in self.FILE_EXTENSIONS.items():
+        for category, extensions in (
+            self.FILE_EXTENSIONS.items()
+        ):
 
             for extension in extensions:
 
@@ -277,81 +283,95 @@ class WebsiteExtractor:
         if "text/css" in content_type:
             return "css"
 
-        if "javascript" in content_type:
+        if (
+            "javascript" in content_type
+            or "ecmascript" in content_type
+        ):
             return "js"
 
         if "json" in content_type:
             return "json"
 
+        if "xml" in content_type:
+            return "xml"
+
         return "other"
 
-    # --------------------------------------------------------
-
-    def filename(self, url):
+    def get_filename(self, url):
 
         path = urlparse(url).path
 
-        name = os.path.basename(path)
+        filename = os.path.basename(path)
 
-        if not name:
-            name = "index.html"
+        if not filename:
+            filename = "index.html"
 
-        name = name.split("?")[0]
+        filename = filename.split("?")[0]
 
-        name = re.sub(
-            r'[^a-zA-Z0-9._-]',
+        filename = re.sub(
+            r"[^a-zA-Z0-9._-]",
             "_",
-            name
+            filename
         )
 
-        return name[:180]
+        return filename[:180]
 
-    # --------------------------------------------------------
+    def save_file(
+        self,
+        url,
+        content,
+        content_type
+    ):
 
-    def save(self, url, content, content_type):
-
-        digest = hashlib.sha256(content).hexdigest()
+        digest = hashlib.sha256(
+            content
+        ).hexdigest()
 
         if digest in self.downloaded_hashes:
             return None
 
         self.downloaded_hashes.add(digest)
 
-        category = self.file_type(
+        category = self.get_file_type(
             url,
             content_type
         )
 
-        directory = self.output_dir / category
+        directory = (
+            self.output_dir /
+            category
+        )
 
         directory.mkdir(
             parents=True,
             exist_ok=True
         )
 
-        filename = self.filename(url)
+        filename = self.get_filename(url)
 
-        destination = directory / filename
+        destination = (
+            directory /
+            filename
+        )
 
-        # Avoid filename collisions.
         if destination.exists():
-
-            stem = destination.stem
-            suffix = destination.suffix
 
             destination = (
                 directory /
-                f"{stem}_{digest[:8]}{suffix}"
+                f"{destination.stem}_"
+                f"{digest[:8]}"
+                f"{destination.suffix}"
             )
 
         try:
 
-            destination.write_bytes(content)
+            destination.write_bytes(
+                content
+            )
 
         except Exception:
 
             self.stats["failed"] += 1
-
             return None
 
         size = len(content)
@@ -371,35 +391,36 @@ class WebsiteExtractor:
 
         return record
 
-    # --------------------------------------------------------
-
-    def extract_links(self, content, base_url):
+    def extract_links(
+        self,
+        content,
+        base_url
+    ):
 
         try:
 
-            text = content.decode(
+            html_content = content.decode(
                 "utf-8",
                 errors="ignore"
             )
 
             parser = SimpleHTMLParser()
-
-            parser.feed(text)
+            parser.feed(html_content)
 
             raw_links = (
-                parser.links +
-                parser.scripts +
-                parser.styles +
-                parser.images
+                parser.links
+                + parser.scripts
+                + parser.styles
+                + parser.images
             )
 
-            result = set()
+            links = set()
 
-            for raw in raw_links:
+            for raw_link in raw_links:
 
                 absolute = urljoin(
                     base_url,
-                    raw
+                    raw_link
                 )
 
                 absolute = urldefrag(
@@ -407,17 +428,19 @@ class WebsiteExtractor:
                 )[0]
 
                 if self.same_domain(absolute):
-                    result.add(absolute)
+                    links.add(absolute)
 
-            return result
+            return links
 
         except Exception:
 
             return set()
 
-    # --------------------------------------------------------
-
-    def crawl(self, url, depth=0):
+    def crawl(
+        self,
+        url,
+        depth=0
+    ):
 
         if depth > self.max_depth:
             return
@@ -435,22 +458,24 @@ class WebsiteExtractor:
 
         content, content_type = self.fetch(url)
 
-        if not content:
+        if content is None:
+
             self.stats["failed"] += 1
             return
 
         self.stats["found"] += 1
 
-        saved = self.save(
+        self.save_file(
             url,
             content,
             content_type
         )
 
-        # Only parse HTML pages.
+        path = urlparse(url).path.lower()
+
         if (
             "text/html" not in content_type
-            and not urlparse(url).path.endswith(
+            and not path.endswith(
                 (".html", ".htm")
             )
         ):
@@ -471,14 +496,220 @@ class WebsiteExtractor:
                 depth + 1
             )
 
-    # --------------------------------------------------------
-
     def run(self):
 
         started = time.time()
 
         self.crawl(
             self.target_url,
+            0
+        )
+
+        duration = round(
+            time.time() - started,
+            3
+        )
+
+        report = {
+
+            "target_url":
+                self.target_url,
+
+            "domain":
+                self.domain,
+
+            "completed_at":
+                datetime.now().isoformat(),
+
+            "duration_seconds":
+                duration,
+
+            "output_directory":
+                str(self.output_dir),
+
+            "stats":
+                self.stats,
+
+            "files":
+                self.files
+        }
+
+        report_path = (
+            self.output_dir /
+            "report.json"
+        )
+
+        report_path.write_text(
+            json.dumps(
+                report,
+                indent=2
+            ),
+            encoding="utf-8"
+        )
+
+        return report
+
+
+def create_zip(output_directory):
+
+    output_directory = Path(
+        output_directory
+    )
+
+    zip_base = (
+        output_directory.parent
+        / output_directory.name
+    )
+
+    zip_path = Path(
+        shutil.make_archive(
+            str(zip_base),
+            "zip",
+            root_dir=str(output_directory)
+        )
+    )
+
+    return zip_path
+
+
+@app.get("/")
+def home():
+
+    return {
+        "name": APP_NAME,
+        "version": VERSION,
+        "status": "online",
+        "docs": f"{PUBLIC_BASE_URL}/docs"
+    }
+
+
+@app.get("/health")
+def health():
+
+    return {
+        "status": "ok",
+        "service": APP_NAME,
+        "time": datetime.now().isoformat()
+    }
+
+
+@app.post("/extract")
+def extract(
+    request: ExtractRequest
+):
+
+    url = str(request.url)
+
+    parsed = urlparse(url)
+
+    if parsed.scheme not in (
+        "http",
+        "https"
+    ):
+
+        raise HTTPException(
+            status_code=400,
+            detail="Only HTTP/HTTPS URLs are supported."
+        )
+
+    extractor = WebsiteExtractor(
+        target_url=url,
+        max_depth=request.max_depth
+    )
+
+    try:
+
+        result = extractor.run()
+
+        zip_path = create_zip(
+            result["output_directory"]
+        )
+
+        download_id = uuid.uuid4().hex
+
+        DOWNLOADS[download_id] = {
+            "path": str(zip_path),
+            "created": time.time()
+        }
+
+        download_url = (
+            f"{PUBLIC_BASE_URL}"
+            f"/download/{download_id}"
+        )
+
+        return {
+            "success": True,
+            "result": result,
+            "download": {
+                "filename": zip_path.name,
+                "url": download_url,
+                "download_id": download_id
+            }
+        }
+
+    except Exception as exc:
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Extraction failed: {exc}"
+        )
+
+
+@app.get("/download/{download_id}")
+def download(
+    download_id: str
+):
+
+    item = DOWNLOADS.get(
+        download_id
+    )
+
+    if not item:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Download not found or expired."
+        )
+
+    zip_path = Path(
+        item["path"]
+    )
+
+    if not zip_path.exists():
+
+        DOWNLOADS.pop(
+            download_id,
+            None
+        )
+
+        raise HTTPException(
+            status_code=404,
+            detail="ZIP file no longer exists."
+        )
+
+    return FileResponse(
+        path=str(zip_path),
+        media_type="application/zip",
+        filename=zip_path.name
+    )
+
+
+if __name__ == "__main__":
+
+    import uvicorn
+
+    port = int(
+        os.environ.get(
+            "PORT",
+            "8000"
+        )
+    )
+
+    uvicorn.run(
+        "api:app",
+        host="0.0.0.0",
+        port=port
+        )url,
             depth=0
         )
 
